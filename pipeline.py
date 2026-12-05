@@ -91,7 +91,7 @@ if not WGET_AT:
 VERSION = "20261204.01"
 TRACKER_ID = 'tieba'
 TRACKER_HOST = "legacy-api.arpa.li"
-MULTI_ITEM_SIZE = 10
+MULTI_ITEM_SIZE = 1
 LUA_SCRIPT = 'tieba.lua'
 USER_AGENT = 'tieba-grab/0.1 (+https://github.com/snavorious/tieba-grab)'
 USE_IMPERSONATE = False
