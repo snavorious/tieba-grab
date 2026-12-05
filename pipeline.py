@@ -99,7 +99,10 @@ LUA_SCRIPT = 'tieba.lua'
 USER_AGENT = 'tieba-grab/0.1 (+https://github.com/snavorious/tieba-grab)'
 USE_IMPERSONATE = False
 WAIT_SECONDS = 0.5
-EXTRA_WGET_ARGS = []
+EXTRA_WGET_ARGS = [
+    '--header', 'Content-Type: multipart/form-data; boundary=-*endfield-',
+    '--header', 'x_bd_data_type: protobuf',
+]
 
 
 class CheckIP(SimpleTask):

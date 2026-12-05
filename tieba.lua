@@ -294,6 +294,11 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
 
   -- Posts API (/c/f/pb/page?cmd=302001)
   if string.sub(url, 1, #PAGE_URL) == PAGE_URL then
+    local seed_tid = string.match(url, "&_tid=(%d+)")
+    if seed_tid then
+      queue_post_pb(urls, PAGE_URL, pack_posts_request(seed_tid, 1, RN))
+      return urls
+    end
     local top = decode_fields(raw)
     if top[2] and top[2][1] then
       local err_f = top[1] and top[1][1] and decode_fields(top[1][1]) or {}
