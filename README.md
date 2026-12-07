@@ -122,6 +122,17 @@ The main pagination loop stops on the API's own authoritative
 `page.total_page` field (with an empty-post-list backstop), not on any
 content-comparison heuristic.
 
+**A deleted or nonexistent thread id still produces real evidence in the
+WARC.** The real API response confirming this (e.g. a decoded
+`error_code` that renders as "贴子可能已被删除" / "post may have been
+deleted") is archived, the same way this warrior family's other projects
+keep a 404 rather than discard it -- fixed during this project's own
+completeness audit after confirming live that an earlier version
+silently produced a WARC with zero response records at all for a
+genuinely deleted thread, with nothing catching this (a WARC's own
+`warcinfo` record keeps the file non-zero bytes regardless, so integrity
+checking never noticed). See `PROTOCOL.md` §5 and `SUBMISSION.md` §6a.
+
 ## The initial seed GET is not just a tid-carrier -- it sets a required cookie
 
 Confirmed live during a completeness audit: the item's one seed URL

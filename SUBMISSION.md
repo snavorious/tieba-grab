@@ -291,6 +291,34 @@ small inline protobuf encoder) covers all three fields and asserts the
 expected URLs reach both the image/avatar fetch queue and the outlinks
 backfeed. All 5 tests still pass.
 
+## 6a. A real correctness bug found while writing up the deleted-thread case
+
+While documenting what happens to a deleted/nonexistent thread (asked
+directly during review), traced the actual consequence through
+`write_to_warc` instead of assuming: a nonzero `error_code` response
+(confirmed real: thread id `335675392`, "贴子可能已被删除") was being
+**rejected from the WARC entirely** -- not written at all. Combined with
+`CheckIntegrity`'s byte-size-only empty-file check (a WARC's own
+`warcinfo` record keeps the file non-zero bytes regardless of whether
+any response records exist), this meant a deleted thread would silently
+"succeed," uploading a WARC with **zero** trace that the id was ever
+checked at all -- not a 404-equivalent record, nothing. Confirmed live,
+both before and after the fix, against the same real deleted thread id.
+
+Fixed: `write_to_warc` now archives any well-formed protobuf response
+regardless of `error_code` -- an error response is real, positive
+evidence of what the server said about that id, the same way this
+warrior family's other projects keep a 404 rather than discard it.
+`get_urls`'s separate decision to stop paginating on a nonzero
+`error_code` is unchanged and was already correct. New offline
+regression test covers both: the error response is now accepted by
+`write_to_warc`, and `get_urls` still correctly queues nothing further
+for it. All 5 tests pass.
+
+Also fixed in the same pass: a real formatting bug in `PROTOCOL.md`'s
+own multipart body example (a literal `--amp;` instead of the closing
+boundary's plain dashes).
+
 ## 7. Still open
 
 * **No real tracker, channel, or project id.** `tieba-items`' output is a

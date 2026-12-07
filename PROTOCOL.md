@@ -250,7 +250,7 @@ Content-Type: application/octet-stream
   tid: <tid>, rn: 30, pn: 1,
   common: CommonReq{ client_type: 2, client_version: "12.64.1.1" }
 }}>
---amp;-*endfield---
+---*endfield---
 ```
 
 **Step 2 -- page `pn+1` of posts (queued by the previous page's response,
@@ -327,7 +327,9 @@ code -- confirmed by inspecting a real such response's raw bytes
 bytes; field 2, `12 07 ...`, a present-but-tiny 7-byte `data` blob,
 follows it) -- so a genuinely deleted/inaccessible thread correctly takes
 the early-return path on its very first real page-1 response and never
-loops back into re-sending Step 1 forever.
+loops back into re-sending Step 1 forever. (This is purely about whether
+to keep *crawling* -- whether that same response gets *archived* is a
+separate decision, see §5: yes, it does.)
 
 ## 2. HTTP transport
 
@@ -382,10 +384,25 @@ flag to rely on instead.
 ## 5. Item identity, validation, retries
 
 * Item name: exactly `thread:<tid>` (digits only).
-* A response should be treated as archival content only if: HTTP status
-  200, `data` is present, AND `error.error_code == 0`. Any other outcome
-  means there is nothing to record for that specific request -- not even
-  a "not found" placeholder.
+* A response should be archived whenever it's a genuine, well-formed
+  protobuf envelope with `data` present -- **regardless of
+  `error.error_code`**. A nonzero error code (confirmed live to include
+  "post may have been deleted") is still real, positive evidence that
+  this id was actually checked and what the server said about it --
+  worth keeping, not discarding, the same way this warrior family's
+  other projects keep a 404 rather than throw it away. The only case
+  genuinely worth skipping is a response that isn't a well-formed
+  protobuf envelope *at all* (no `data` field present, present only
+  for the one plain, non-protobuf seed GET in this flow -- see §1b).
+  A fix matching this exact reasoning was made during this project's
+  own completeness audit: confirmed live, a genuinely deleted thread
+  (id `335675392`) previously produced a WARC with **zero** response
+  records at all, and this was never caught by integrity checking
+  (`wget-at`'s own `warcinfo` record alone keeps a WARC file's byte size
+  above zero) -- the item would silently "succeed" with no trace that
+  anything was ever checked. Whether to keep *paginating* on a nonzero
+  error code is a separate decision (no -- see §1b's early-return) from
+  whether to *archive* the one response that said so (yes).
 * Transient failures (`429`, `5xx`, connection error): exponential
   backoff, retried a bounded number of times before the whole item is
   abandoned for that run (eligible for a later retry, not retried

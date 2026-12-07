@@ -442,12 +442,26 @@ wget.callbacks.write_to_warc = function(url, http_stat)
     local raw = read_file(http_stat["local_file"]) or ""
     local top = decode_fields(raw)
     if not (top[2] and top[2][1]) then
+      -- Not a real protobuf envelope at all (the one real case: the
+      -- seed GET's non-protobuf dummy response) -- nothing worth
+      -- keeping.
       return false
     end
-    local err_f = top[1] and top[1][1] and decode_fields(top[1][1]) or {}
-    if first_int(err_f, 1) ~= 0 then
-      return false
-    end
+    -- A nonzero error_code here (confirmed live: includes "贴子可能已被
+    -- 删除"/"post may have been deleted") is NOT rejected -- it's real,
+    -- positive evidence that this id was actually checked and what the
+    -- server said about it, exactly the kind of response this warrior
+    -- family's other projects (e.g. a 404 on CVM) keep rather than
+    -- discard. Confirmed live this was previously being thrown away:
+    -- a genuinely deleted thread (335675392) produced a WARC with zero
+    -- response records at all, which CheckIntegrity's byte-size-only
+    -- empty-file check never caught (wget-at's own warcinfo record
+    -- alone keeps the file non-zero bytes) -- the item silently
+    -- "succeeded" with no trace of what was actually checked.
+    -- get_urls's own early-return on a nonzero error_code (just below
+    -- this function) is unaffected by this change -- that decision is
+    -- about whether to keep paginating, not about whether to archive
+    -- the response, and stays correct either way.
   end
 
   retry_url = false
