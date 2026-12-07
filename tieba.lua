@@ -196,27 +196,53 @@ local function first_str(fmap, fnum)
   return (fmap[fnum] and type(fmap[fnum][1]) == "string") and fmap[fnum][1] or nil
 end
 
-local function collect_content_images(frags_raw, queue_url)
-  for _, fraw in ipairs(frags_raw or {}) do
-    local f = decode_fields(fraw)
-    local t = first_int(f, 1)
-    extract_outlinks(first_str(f, 2))
-    extract_outlinks(first_str(f, 4))
-    if t == 3 or t == 20 then
-      local u = first_str(f, 25) or first_str(f, 9) or first_str(f, 8) or first_str(f, 4)
-      if u and string.match(u, "^https?://") then
-        queue_url(u)
-      end
-    end
-  end
-end
-
+-- Field numbers below match PbContent's real, authoritative schema
+-- (aiotieba's own PbContent.proto -- confirmed live: this project's
+-- already-independently-reverse-engineered type=1/text=2/cdn_src=8/
+-- big_cdn_src=9/origin_src=25 exactly match it, cross-validating both).
+-- Two real gaps were found and fixed here against that schema:
+--   - field 3 ("link") is the REAL target URL for a type=1 hyperlink
+--     fragment -- NOT field 4 ("src", a generic/lower-priority image
+--     URL). A hyperlink fragment whose displayed text differs from its
+--     real target was previously invisible to outlink extraction.
+--   - field 40 ("tiebaplus_info", an embedded message) is a "Tieba+"
+--     card's real structure for types 35/36/37, with its own `jump_url`
+--     at ITS field 3 -- previously never decoded at all, so a card's
+--     real target link was never captured as an outlink despite this
+--     project's own documentation claiming it was.
 local function queue_avatar(portrait, queue_url)
   if portrait and portrait ~= "" then
     local clean = string.match(portrait, "^([^?]+)") or portrait
     if clean ~= "" then
       queue_url(AVATAR_BASE .. clean)
     end
+  end
+end
+
+local function collect_content_images(frags_raw, queue_url)
+  for _, fraw in ipairs(frags_raw or {}) do
+    local f = decode_fields(fraw)
+    local t = first_int(f, 1)
+    extract_outlinks(first_str(f, 2))   -- text
+    extract_outlinks(first_str(f, 3))   -- link (type=1 hyperlink target)
+    extract_outlinks(first_str(f, 4))   -- src (generic/fallback image url)
+    if t == 3 or t == 20 then
+      local u = first_str(f, 25) or first_str(f, 9) or first_str(f, 8) or first_str(f, 4)
+      if u and string.match(u, "^https?://") then
+        queue_url(u)
+      end
+    end
+    if f[40] and f[40][1] then
+      local plus = decode_fields(f[40][1])
+      extract_outlinks(first_str(plus, 3))  -- jump_url
+    end
+    -- field 49 ("portrait") was added upstream specifically to let an
+    -- @-mention fragment (type=4) carry the mentioned user's avatar
+    -- directly, without a separate user-list lookup. The page/floor
+    -- response's own User/Author list (queue_avatar's other call sites)
+    -- very likely already covers the same user in most cases, but this
+    -- costs nothing extra to also check.
+    queue_avatar(first_str(f, 49), queue_url)
   end
 end
 

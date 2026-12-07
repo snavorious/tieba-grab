@@ -45,20 +45,31 @@ enough to reimplement from scratch without reading the Lua source.
 
 ## Content fragment types
 
-A post's content is a list of typed fragments (confirmed against real
-posts, matching aiotieba's own documented enum exactly):
+A post's content is a list of typed fragments. See
+[`PROTOCOL.md`](PROTOCOL.md) §1a for the complete, field-number-exact
+schema (transcribed directly from aiotieba's own real `PbContent.proto`,
+cross-validated against this project's independently live-decoded
+fields) and §1a's fragment-type table for precisely what each type does
+and doesn't trigger. Short version:
 
 | type(s) | meaning | handling |
 |---|---|---|
 | 0/9/18/27/40 | text (plain / phone / topic / baike / meme variants) | recorded as text |
 | 2/11 | emoji | recorded as a text label |
-| 3/20 | image | `origin_src` (full resolution) preferred, falling back to `big_cdn_src`/`cdn_src`; fetched |
-| 1 | link | text + URL recorded; URL collected as an outlink |
-| 4 | @mention | recorded as text |
-| 5 | video (per-fragment) | no playable URL found in testing at the fragment level; thread-level `video_info.video_url` IS fetched when present |
+| 3/20 | image | `origin_src` (full resolution) preferred, falling back to `big_cdn_src`/`cdn_src`/`src`; fetched |
+| 1 | link | the real target URL (field `link`, distinct from `text`) collected as an outlink |
+| 4 | @mention | a directly-embedded avatar (`portrait`), when present, is fetched |
+| 5 | video (per-fragment) | no playable URL read at this level; thread-level `video_info.video_url` IS fetched when present |
 | 10 | voice message | only a `voice_md5` identifier is exposed by this API; **no verified download URL pattern was found**, so the md5 is recorded but the audio is not fetched -- see "Known gaps" |
-| 35/36/37 | "Tieba+" card | title/desc recorded, `jump_url` collected as an outlink |
+| 35/36/37 | "Tieba+" card | the card's real target (`jump_url`, nested inside `tiebaplus_info`) collected as an outlink |
 | 34/52 | deprecated poll/tiebaplus | skipped (empty in practice) |
+
+A real, previously-present gap here (found during a 2026-12-07
+completeness audit, fixed the same day): the `link` field was being
+confused with the fragment's `text` field (wrong field number), and the
+`tiebaplus_info` sub-message was never decoded at all, so a card's real
+`jump_url` was never actually collected despite this table having always
+claimed it was. See `SUBMISSION.md` §5 for the full account.
 
 ## Pre-2017 posts
 

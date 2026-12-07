@@ -232,7 +232,43 @@ this at scale.
   otherwise loop forever). The current `tieba.lua` carries this forward:
   both the posts-page loop and the floor-reply loop cap at `cur_pn < 2000`.
 
-## 6. Still open
+## 6. A second completeness pass, same day: the `Content` fragment table didn't match the code
+
+Fetched aiotieba's own real, current `PbContent.proto` directly (the
+actual upstream reference, not a secondhand description of it) to check
+this project's fragment-handling claims field-by-field, after noticing
+this project's own README table described a level of per-type detail
+(hyperlink target, Tieba+ card `jump_url`) that `collect_content_images`
+didn't actually implement -- it only ever read fields 1/2/4/8/9/25,
+treating every fragment type identically except images. Cross-checking
+against the real schema found two confirmed, real gaps, both fixed:
+
+* **Field 3, not field 4, is `link`** -- the real target URL of a type=1
+  hyperlink fragment. `tieba.lua` never read field 3 at all; a hyperlink
+  whose displayed text differed from its real target was invisible to
+  outlink extraction. Confirmed live against a real fragment in thread
+  `1970787152`: a genuine type=1 fragment decoded to
+  `link=https://tieba.baidu.com/f?ct=335675392&tn=baiduPostBrowser&sc=`
+  from field 3 -- field 2 (`text`) alone would not have contained this.
+* **`tiebaplus_info` (field 40, an embedded message) was never decoded
+  at all** -- so a "Tieba+" card's real `jump_url` (that sub-message's own
+  field 3) was never collected as an outlink, directly contradicting what
+  this project's own README table claimed. No real example of this
+  fragment type was found live during this pass; the fix was verified
+  with a synthetic fixture instead (see the new Lua regression test).
+* Also added, same pass: field 49 (`portrait`), confirmed via aiotieba's
+  own changelog to have been added specifically so an `@`-mention
+  fragment can carry its target's avatar directly -- now fetched when
+  present (the page/floor response's own `User`/`Author` lists likely
+  already cover the same user in most cases, so this mainly matters when
+  they don't).
+
+A new offline Lua regression test (synthetic fixture, hand-built with a
+small inline protobuf encoder) covers all three fields and asserts the
+expected URLs reach both the image/avatar fetch queue and the outlinks
+backfeed. All 5 tests still pass.
+
+## 7. Still open
 
 * **No real tracker, channel, or project id.** `tieba-items`' output is a
   seed file an ArchiveTeam admin would need to load into a real tracker

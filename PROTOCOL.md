@@ -9,12 +9,17 @@ available for its Lua environment; that's an implementation detail of
 *this* project's Lua script, not part of the protocol, and is not
 reproduced here.)
 
-Message and field *names* below are this project's own descriptive
-choices for readability. The field **numbers** are the load-bearing part,
-confirmed correct by decoding real live responses during this project's
-completeness audit -- a `.proto` compiled from this file and fed real
-response bytes from the live API will decode correctly regardless of
-what the messages are named.
+The envelope/page/floor message names and fields below are this project's
+own descriptive reconstruction (field numbers confirmed by decoding real
+live responses). The `Content` message (§1a) is different: it's
+transcribed directly from
+[aiotieba](https://github.com/lumina37/aiotieba)'s own real, authoritative
+`PbContent.proto` -- the actively-maintained reference client for this
+protocol -- not reconstructed from scratch. Its field numbers were
+independently cross-validated: this project's own live-decoded `type`,
+`text`, `cdn_src`, `big_cdn_src`, and `origin_src` fields (1, 2, 8, 9, 25)
+match aiotieba's schema exactly. A `.proto` compiled from this file and
+fed real response bytes from the live API will decode correctly.
 
 ## 1. Schema
 
@@ -26,15 +31,47 @@ message CommonReq {
   string client_version = 2;   // a fake app version string, e.g. "12.64.1.1"
 }
 
+// = aiotieba's real PbContent.proto, verbatim field numbers (see §1
+// header). Shared structure: used identically for a top-level post's
+// content and for a floor sub-reply's content. Only the fields this
+// project actually reads from are annotated below; every other field
+// still exists in a real response, just isn't acted on (the raw bytes
+// are preserved regardless, since the whole response is archived as-is
+// -- these annotations describe what additionally triggers a fetch or
+// an outlink, not what's preserved).
 message Content {
-  // Shared structure: used identically for a top-level post's content
-  // and for a floor sub-reply's content.
-  int32 type = 1;              // fragment type -- see "Fragment types" below
-  string text = 2;              // generic text; always scanned for outlink URLs
-  string text_or_src_fallback = 4;  // also scanned for outlinks; lowest-priority image URL fallback
-  string cdn_src = 8;           // medium-quality image URL (2nd fallback)
-  string big_cdn_src = 9;       // higher-quality image URL (1st fallback)
-  string origin_src = 25;       // full original resolution (preferred whenever present)
+  uint32 type = 1;            // fragment type -- see "Fragment types" below
+  string text = 2;             // scanned for outlink URLs, every fragment type
+  string link = 3;              // the REAL target of a type=1 hyperlink fragment -- scanned for outlinks
+  string src = 4;                // a generic/plain image URL; scanned for outlinks AND the lowest-priority image fallback (type 3/20)
+  string bsize = 5;               // image/video dimensions as a string, e.g. "560,1244" -- not read
+  string cdn_src = 8;              // medium-quality image URL (2nd fallback, type 3/20)
+  string big_cdn_src = 9;           // higher-quality image URL (1st fallback, type 3/20)
+  string c = 11;                     // emoji identifier (type 2) -- not read
+  string voice_md5 = 12;               // voice message identifier (type 10) -- recorded raw only; no known download URL (see "known gaps")
+  uint32 during_time = 13;              // voice/video duration in seconds -- not read
+  int64 uid = 15;                        // @-mention target user id (type 4) -- not read
+  uint32 width = 18;                      // not read
+  uint32 height = 19;                      // not read
+  string origin_src = 25;                   // full original resolution (type 3/20) -- always preferred when present
+  uint32 origin_size = 27;                   // not read
+  int32 count = 28;                           // not read
+  string portrait = 49;                        // an @-mention fragment's (type 4) own embedded avatar -- fetched directly, independent of the page/floor response's own User/Author lists
+
+  message TiebaPlusInfo {
+    string title = 1;        // not read (raw bytes preserved regardless)
+    string desc = 2;          // not read
+    string jump_url = 3;       // the card's real target link -- scanned for outlinks
+    // further fields (app_icon=6, target_type=12, h5_jump_type=13,
+    // h5_jump_number=14, h5_jump_param=15, jump_type=16, button_desc=23)
+    // exist in the real schema but aren't used by this project.
+  }
+  TiebaPlusInfo tiebaplus_info = 40;   // a "Tieba+" card (type 35/36/37)
+
+  message Item {
+    string item_name = 2;
+  }
+  Item item = 41;   // exists in the real schema; not used by this project
 }
 
 message Error {
@@ -132,17 +169,28 @@ message FloorResIdl {
 
 ### Fragment types (`Content.type`)
 
+Every fragment's raw bytes are archived regardless of type (the whole
+response is written to the WARC verbatim) -- "handling" below means
+*additionally*: what triggers another fetch, and what gets scanned for
+outlink URLs.
+
 | type(s) | meaning | handling |
 |---|---|---|
-| 0/9/18/27/40 | text variants (plain/phone/topic/baike/meme) | recorded as text |
-| 2/11 | emoji | recorded as a text label |
-| 3/20 | image | fetched via `origin_src → big_cdn_src → cdn_src → text_or_src_fallback`, first present wins |
-| 1 | link | text + URL recorded; URL becomes an outlink candidate |
-| 4 | @mention | recorded as text |
-| 5 | video (per-fragment) | no playable URL found at this level; use the thread-level `VideoInfo` instead |
-| 10 | voice message | only a `voice_md5` identifier exists in this API; no verified download URL pattern -- **known gap, audio bytes not fetched** |
-| 35/36/37 | "Tieba+" card | title/description recorded; `jump_url` becomes an outlink |
+| 0/9/18/27/40 | text variants (plain/phone/topic/baike/meme) | `text` (field 2) scanned for outlinks |
+| 2/11 | emoji | `text`/`c` present but not specially read beyond the generic `text` outlink scan |
+| 3/20 | image | fetched via `origin_src → big_cdn_src → cdn_src → src`, first present wins |
+| 1 | link | the real target is `link` (field **3**, not `text`) -- scanned for outlinks |
+| 4 | @mention | `uid` (the mentioned user) not read; a directly-embedded `portrait` (field 49), when present, is fetched as an avatar |
+| 5 | video (per-fragment) | no playable URL read at this level even though the real schema has `src`/`link` fields here too (not independently confirmed populated in practice -- see §6); use the thread-level `VideoInfo` instead |
+| 10 | voice message | only `voice_md5` exists; no verified download URL pattern -- **known gap, audio bytes not fetched** |
+| 35/36/37 | "Tieba+" card | the real target is `tiebaplus_info.jump_url` (field 40 → field 3) -- scanned for outlinks |
 | 34/52 | deprecated poll/tiebaplus | empty in practice, skipped |
+
+Every `Content` fragment's `text` (2), `link` (3), and `src` (4) are
+scanned for outlink URLs **regardless of type** -- not just the types
+where that's the "real" field. This is a blunt-but-safe default (worst
+case, scanning an irrelevant field for a type that doesn't use it finds
+nothing) rather than a strict per-type dispatch.
 
 ## 2. HTTP transport
 
@@ -205,10 +253,11 @@ flag to rely on instead.
   backoff, retried a bounded number of times before the whole item is
   abandoned for that run (eligible for a later retry, not retried
   further within the same run).
-* Outlinks: any `http(s)://` URL found in `Content.text` /
-  `Content.text_or_src_fallback`, or a Tieba+ card's `jump_url`,
-  excluding anything under `baidu.com`/`bdimg.com`/`tieba.com`, is a
-  candidate for ArchiveTeam's URLs project backfeed.
+* Outlinks: any `http(s)://` URL found in a `Content` fragment's `text`
+  (2), `link` (3), or `src` (4), or a Tieba+ card's `jump_url` (field 40
+  → field 3), excluding anything under
+  `baidu.com`/`bdimg.com`/`tieba.com`, is a candidate for ArchiveTeam's
+  URLs project backfeed.
 
 ## 6. What this does not cover
 
@@ -223,3 +272,9 @@ flag to rely on instead.
   §4 is confirmed; whether anonymous access can reach real page-2+
   content on a sufficiently large post is reasoned to work via the same
   schema and code path, not directly observed.
+* A per-fragment video's own `src`/`link` fields (type 5, per aiotieba's
+  real schema) are not read -- this project relies solely on the
+  thread-level `VideoInfo.video_url` (§1, `Thread.video_info`, field 79)
+  instead. Whether the per-fragment fields are ever actually populated in
+  a real response (as opposed to existing in the schema but always empty
+  in practice) was not directly tested.
