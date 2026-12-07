@@ -192,6 +192,143 @@ where that's the "real" field. This is a blunt-but-safe default (worst
 case, scanning an irrelevant field for a type that doesn't use it finds
 nothing) rather than a strict per-type dispatch.
 
+## 1b. Request flow, step by step, every URL spelled out in full
+
+No abbreviations below -- every URL is exactly what's sent, byte for
+byte, confirmed against the real constants in `tieba.lua`
+(`PAGE_URL = "https://tiebac.baidu.com/c/f/pb/page?cmd=302001"`,
+`FLOOR_URL = "https://tiebac.baidu.com/c/f/pb/floor?cmd=302002"`) and
+`pipeline.py` (`build_seed_specs`).
+
+**Step 0 -- the seed request (one per item, always first):**
+
+```
+GET https://tiebac.baidu.com/c/f/pb/page?cmd=302001&_tid=<tid>
+```
+
+No request body. No special headers. This is the item's *only* seed URL
+(`pipeline.py`'s `build_seed_specs` emits exactly this one URL per
+`thread:<tid>` item; everything after this is discovered dynamically).
+Its response body is never decoded as protobuf and is irrelevant --
+`tieba.lua`'s `get_urls` callback recognizes this request purely by its
+shape (`string.sub(url, 1, #PAGE_URL) == PAGE_URL` **and** the URL
+contains a `&_tid=<digits>` substring) and, on seeing both, immediately
+queues Step 1 below without inspecting the response at all. The only
+thing that matters about this response is a side effect: it sets
+`Set-Cookie: BAIDUID=...`, which `write_to_warc` will reject from the
+WARC anyway (it tries to decode the body as a protobuf envelope with a
+present, error-free `data` field, which a bare GET's response won't
+satisfy) -- the cookie, not the content, is the entire point of Step 0.
+
+**Step 1 -- page 1 of posts (queued by Step 0's response):**
+
+```
+POST https://tiebac.baidu.com/c/f/pb/page?cmd=302001
+```
+
+Note: **no `_tid=` query parameter this time** -- `cmd=302001` is the
+only query string from here on; the thread id instead lives inside the
+request body (`DataReq.tid`, field 4). Headers:
+
+```
+Content-Type: multipart/form-data; boundary=-*endfield-
+x_bd_data_type: protobuf
+Cookie: BAIDUID=<value from Step 0's Set-Cookie>
+```
+
+(That `Cookie` header is not set explicitly anywhere in `tieba.lua` --
+it's `wget-at`'s own cookie jar automatically reattaching a
+previously-received cookie whose domain matches this request's host.)
+Body (`multipart/form-data`, one part):
+
+```
+---*endfield-
+Content-Disposition: form-data; name="data"; filename="file"
+Content-Type: application/octet-stream
+
+<serialized PageReqIdl{ data: DataReq{
+  tid: <tid>, rn: 30, pn: 1,
+  common: CommonReq{ client_type: 2, client_version: "12.64.1.1" }
+}}>
+--amp;-*endfield---
+```
+
+**Step 2 -- page `pn+1` of posts (queued by the previous page's response,
+if it had any posts and said there's more):**
+
+Identical URL, headers, and body shape to Step 1, except `pn` in the
+request body increments each time:
+
+```
+POST https://tiebac.baidu.com/c/f/pb/page?cmd=302001
+(body: PageReqIdl{ data: DataReq{ tid: <tid>, rn: 30, pn: <previous+1>, common: ... }})
+```
+
+Triggered exactly when, on the previous response:
+`DataRes.thread.tid > 0 AND len(DataRes.post_list) > 0 AND
+(DataRes.page.total_page == 0 OR DataRes.page.current_page <
+DataRes.page.total_page) AND DataRes.page.current_page < 2000`. Repeats
+until that condition is false.
+
+**Step 3 -- floor (sub-reply) page 1 for one post (queued inline while
+processing *any* posts-page response, once per post that has sub-replies):**
+
+```
+POST https://tiebac.baidu.com/c/f/pb/floor?cmd=302002
+(body: FloorReqIdl{ data: DataReq{ tid: <tid>, pid: <that post's pid>, pn: 1, common: ... }})
+```
+
+Same headers and multipart wrapping as Step 1/2. Triggered once per
+`Post` in `DataRes.post_list` whose own `sub_post_number > 0` (and only
+when `tid > 0 AND pid > 0`) -- so a single posts-page response can queue
+*several* of these at once, one per reply-bearing post on that page.
+
+**Step 4 -- floor page `pn+1` (queued by the previous floor response, if
+it had any sub-replies):**
+
+```
+POST https://tiebac.baidu.com/c/f/pb/floor?cmd=302002
+(body: FloorReqIdl{ data: DataReq{ tid: <tid>, pid: <same pid as step 3>, pn: <previous+1>, common: ... }})
+```
+
+Triggered exactly when: `len(subpost_list) > 0 AND thread.tid > 0 AND
+post.pid > 0 AND current_page > 0 AND current_page < 2000`.
+
+**Step 5 -- media fetches (queued inline, plain GET, whenever found in
+any Step 1-4 response):**
+
+* An avatar: `GET https://himg.bdimg.com/sys/portrait/item/<portrait,
+  with any trailing "?..." stripped>` -- once per distinct `portrait`
+  value encountered (from a page response's `user_list`, a floor
+  response's `subpost.author`, or a `Content` fragment's own `portrait`
+  field 49).
+* An image: `GET <origin_src, or big_cdn_src, or cdn_src, or src --
+  first one present, verbatim, no rewriting>` for any `Content` fragment
+  with `type == 3 or type == 20`.
+* The thread's video (page 1 of posts only): `GET
+  <Thread.video_info.video_url, verbatim>`.
+
+None of these trigger any further requests of their own -- they're leaves
+in the request graph.
+
+### One subtlety worth being explicit about: what happens on a decode failure
+
+`get_urls`'s posts-page branch has two paths after decoding the response:
+`if top.data is present and non-empty then <handle it as described
+above, including the case where error_code != 0, which just returns
+early with no further requests> else <re-queue Step 1 again, exactly as
+if this were Step 0's response>`. This second path is specifically for a
+response that doesn't even have a `data` field at all -- which, in
+practice, only really happens for Step 0's non-protobuf GET response
+itself. A real "post deleted"-style error response **does** have a
+(possibly near-empty) `data` field present alongside its nonzero error
+code -- confirmed by inspecting a real such response's raw bytes
+(`0a 36 ... 12 07 70 de da 02 c0 05 04`: field 1, the `Error`, is 0x36=54
+bytes; field 2, `12 07 ...`, a present-but-tiny 7-byte `data` blob,
+follows it) -- so a genuinely deleted/inaccessible thread correctly takes
+the early-return path on its very first real page-1 response and never
+loops back into re-sending Step 1 forever.
+
 ## 2. HTTP transport
 
 | | |
