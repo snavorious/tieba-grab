@@ -262,5 +262,7 @@ this at scale.
 ---
 
 Code: `tieba-grab` (this repo, MIT) + `tieba-items` (companion seeder
-repo). Vendored protobuf schemas: `tbproto/` (public domain, from
-aiotieba -- see `tbproto/README.md`). Full write-up: `README.md`.
+repo, which vendors its own `tbproto_items/` protobuf schemas from
+aiotieba for its offline existence-check tests -- this repo has no such
+dependency; `tieba.lua`'s own protobuf handling is from scratch, see
+`PROTOCOL.md`). Full write-up: `README.md`.

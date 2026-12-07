@@ -37,10 +37,11 @@ API directly, which makes the web frontend's pagination choice irrelevant:
 a 1-reply thread and a million-reply thread are both just
 `pn=1, 2, 3, ...` until an empty page.
 
-The protobuf schemas this needs are vendored (not reimplemented) from
-[aiotieba](https://github.com/Starry-OvO/aiotieba), the actively-maintained
-reference client for this protocol (public domain) -- see `tbproto/README.md`
-for exactly what was vendored and why.
+`tieba.lua` includes its own from-scratch, pure-Lua protobuf wire-format
+encoder/decoder (no library, vendored or otherwise) -- see
+[`PROTOCOL.md`](PROTOCOL.md) for a complete, field-by-field specification
+of every request/response message this project depends on, detailed
+enough to reimplement from scratch without reading the Lua source.
 
 ## Content fragment types
 
