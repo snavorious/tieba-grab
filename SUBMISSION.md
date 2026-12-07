@@ -244,12 +244,35 @@ treating every fragment type identically except images. Cross-checking
 against the real schema found two confirmed, real gaps, both fixed:
 
 * **Field 3, not field 4, is `link`** -- the real target URL of a type=1
-  hyperlink fragment. `tieba.lua` never read field 3 at all; a hyperlink
-  whose displayed text differed from its real target was invisible to
-  outlink extraction. Confirmed live against a real fragment in thread
-  `1970787152`: a genuine type=1 fragment decoded to
-  `link=https://tieba.baidu.com/f?ct=335675392&tn=baiduPostBrowser&sc=`
-  from field 3 -- field 2 (`text`) alone would not have contained this.
+  hyperlink fragment. `tieba.lua` never read field 3 at all. Confirmed
+  live against a real fragment in thread `1970787152`: a genuine type=1
+  fragment's field 3 decoded to the complete, untruncated value
+  `https://tieba.baidu.com/f?ct=335675392&tn=baiduPostBrowser&sc=`.
+  Correcting an overclaim from this audit's own first pass: in this
+  *specific* captured example, field 2 (`text`) happened to hold the
+  identical string, so the pre-fix code would have caught this one case
+  too via its generic text scan -- the real risk the fix closes is a
+  hyperlink fragment whose *displayed text differs from its target*
+  (ordinary Tieba composer behavior: a user can set custom link text),
+  which no example in this audit's sample happened to exercise. Reading
+  the semantically correct field (3) rather than relying on text
+  coincidentally matching it is still the right fix regardless.
+
+  This also turned into a worthwhile detour: `ct=335675392` looks like a
+  content reference but isn't one -- real-world examples found via search
+  (spanning 2010-2019, from entirely unrelated forums/posts) all share
+  that *exact same* `ct=335675392` value, confirming it's a fixed,
+  platform-wide tracking constant in Tieba's "floor permalink" URL
+  template (`.../f?ct=335675392&tn=baiduPostBrowser&sc=<floor_id>&
+  z=<thread_id>&...`), not a per-link variable. The real, per-link
+  target lives in `z=` (thread id) and `sc=` (floor id) -- and this
+  project's own captured example has **neither parameter present at
+  all** (`sc=` is empty, `z=` is absent), meaning it's a malformed or
+  incomplete permalink stub that doesn't actually resolve to any
+  specific thread or floor, internal or external. It's correctly
+  excluded from outlinks regardless (it's a `baidu.com` host either way),
+  but "an internal Tieba link" was an imprecise characterization of what
+  this particular real example actually is.
 * **`tiebaplus_info` (field 40, an embedded message) was never decoded
   at all** -- so a "Tieba+" card's real `jump_url` (that sub-message's own
   field 3) was never collected as an outlink, directly contradicting what
