@@ -296,6 +296,17 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
   if string.sub(url, 1, #PAGE_URL) == PAGE_URL then
     local seed_tid = string.match(url, "&_tid=(%d+)")
     if seed_tid then
+      -- This plain GET to the item's seed URL (build_seed_specs's
+      -- "...&_tid=<tid>") is not just a trick to smuggle the tid in --
+      -- confirmed live, its response sets a BAIDUID cookie the real
+      -- protobuf POST below REQUIRES. Without it, the POST comes back
+      -- with a "post may have been deleted"-shaped error -- confirmed
+      -- live, indistinguishable from a genuinely deleted thread by its
+      -- error code alone -- even for a thread confirmed to exist and
+      -- work correctly moments earlier with the cookie present. This
+      -- relies entirely on wget's own default (enabled) cookie jar
+      -- carrying it forward within this item's one invocation; see
+      -- pipeline.py's WgetArgs docstring.
       queue_post_pb(urls, PAGE_URL, pack_posts_request(seed_tid, 1, RN))
       return urls
     end

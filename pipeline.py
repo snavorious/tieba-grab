@@ -506,6 +506,18 @@ def _wget_env():
 
 
 class WgetArgs(object):
+    # Deliberately does NOT pass --no-cookies anywhere in this class.
+    # Confirmed live: tiebac.baidu.com's protobuf POST endpoint rejects a
+    # thread's real page-1 request with a "post may have been deleted"-
+    # shaped error (indistinguishable from a genuinely deleted thread by
+    # its error code alone) unless the BAIDUID cookie set by the item's
+    # own initial seed GET (see build_seed_specs's "&_tid=" URL and
+    # tieba.lua's matching "seed_tid" branch) is carried forward to it.
+    # tieba.lua itself does no cookie handling at all -- this entirely
+    # relies on wget's own default (enabled) in-memory cookie jar for the
+    # lifetime of one item's wget-at invocation. Do not add --no-cookies
+    # here without re-deriving an alternative way to carry that cookie,
+    # or every thread will silently misreport as content-not-found.
     def realize(self, item):
         wget_args = [
             WGET_AT,

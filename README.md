@@ -110,6 +110,21 @@ The main pagination loop stops on the API's own authoritative
 `page.total_page` field (with an empty-post-list backstop), not on any
 content-comparison heuristic.
 
+## The initial seed GET is not just a tid-carrier -- it sets a required cookie
+
+Confirmed live during a completeness audit: the item's one seed URL
+(`.../pb/page?cmd=302001&_tid=<tid>`, a plain GET) does more than hand the
+thread id to `tieba.lua` via its own URL -- its response sets a `BAIDUID`
+cookie that the real protobuf POST request **requires**. Without it, the
+POST comes back with a "post may have been deleted"-shaped error --
+confirmed live, indistinguishable from a genuinely deleted thread by its
+error code alone, even for a thread just confirmed to exist and archive
+correctly moments earlier with the cookie present. `tieba.lua` itself does
+no cookie handling at all; this relies entirely on `wget-at`'s own default
+(enabled) in-memory cookie jar carrying it forward for the lifetime of one
+item's invocation. **Do not add `--no-cookies` to this pipeline** -- it
+would silently turn every thread into a false "not found."
+
 ## Known gaps
 
 * **Voice messages**: metadata (md5, duration) recorded; audio bytes not
@@ -118,6 +133,15 @@ content-comparison heuristic.
   in a thread's own response is out of scope for this project; Tieba's
   `get_square_forums`-equivalent forum-directory browse API requires a
   logged-in session (`BDUSS`), unlike everything else this project uses.
+* **"楼中楼" (floor) pagination beyond page 1 was only partially live-
+  tested**: confirmed live that requesting a second page for a post whose
+  replies fit entirely on page 1 correctly returns an empty, no-error
+  response (not a spurious failure) -- but no real post with enough
+  sub-replies to need a genuine, non-empty second page was found during
+  this audit, so that specific case (a post large enough to need real
+  pagination here) has not been directly confirmed working, only
+  reasoned to work by the same code path. Worth a specific live check
+  against a very heavily-replied post before relying on this at scale.
 * No account/login is used or needed anywhere in this pipeline.
 
 ## Before you run this: concurrency and IP visibility
@@ -142,38 +166,29 @@ docker run -d --name tieba-grab tieba-grab YOURNICKHERE
 ### Without Docker
 
 ```
-pip install git+https://github.com/ArchiveTeam/seesaw-kit.git
 pip install -r requirements.txt
+run-pipeline3 pipeline.py YOURNICKHERE
 ```
 
 seesaw-kit's own pinned `tornado` dependency and Python 3.10+ hit a real
-compatibility wall (`collections.MutableMapping` was removed in 3.10) --
-install it yourself before running anything that imports `seesaw`:
-
-```
-python3 -c "import sysconfig,shutil; p=sysconfig.get_paths()['purelib']; \
-  shutil.copy('_py310_compat.py', p); \
-  open(p+'/_py310_compat.pth','w').write('import _py310_compat')"
-```
-
-```
-run-pipeline --concurrent 2 pipeline.py YOURNICKHERE
-```
+compatibility wall (`collections.MutableMapping` was removed in 3.10,
+moved to `collections.abc`) -- `pipeline.py` patches this itself at the
+top of the file before importing `seesaw`, so no separate workaround
+install step is needed.
 
 ## Tests
 
 ```
-pip install zstandard protobuf
-python3 tests/test_core.py tests/test_pipeline.py
+pip install -r requirements.txt pytest
+python3 -m pytest tests/
 ```
 
-Both fully offline (mocked protobuf responses / stubbed seesaw). Run
-`tiebacore.py` directly against the live site to exercise the real network
-path:
-
-```
-python3 -c "import tiebacore; print(tiebacore.archive_thread(1970787152, '/tmp/out', log=print))"
-```
+Fully offline (a from-scratch Lua 5.1 mock environment runs the real
+`tieba.lua`, shared with this warrior family's other `wget-at` projects;
+seesaw's own task classes are exercised directly for the Python side).
+Run `tieba.lua`'s real protobuf request/response functions directly
+against the live site, exactly as done for this audit, to exercise the
+real network path end to end -- see `SUBMISSION.md` for how.
 
 See `SUBMISSION.md` for the full reviewer brief: a corpus-size estimate,
 why this project exists now, and end-to-end validation results.

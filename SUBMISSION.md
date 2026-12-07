@@ -51,13 +51,16 @@ app-client API) is a direct response to both.
 Two repos, mirroring this warrior's bowlroll.net/tstorage.info/
 deviantart.com siblings:
 
-* **`tieba-grab`** (this repo) -- the warrior pipeline. `tiebacore.py`
-  archives one thread's complete post history (every page, every post,
-  every "楼中楼" sub-reply, every image, thread-level video) via the real
-  app-client protobuf API; `pipeline.py` wires that into a seesaw pipeline
-  producing `.warc.zst`/`.warc.gz`.
-* **`tieba-items`** -- the seeder. Sweeps the flat, global, sequential
-  thread-id space directly (see below for the scale this implies).
+* **`tieba-grab`** (this repo) -- the warrior pipeline, `wget-at` + Lua
+  (`tieba.lua`, `pipeline.py`), producing `.warc.zst`/`.warc.gz`.
+  `tieba.lua` includes a from-scratch pure-Lua protobuf wire-format
+  encoder/decoder (varint + length-delimited field parsing) -- there is
+  no protobuf library dependency, vendored or otherwise, in this repo
+  anymore; see §6 for why that specific piece was worth independently
+  re-verifying live rather than assumed correct from the rewrite.
+* **`tieba-items`** -- the seeder (plain Python, not part of the `wget-at`
+  migration). Sweeps the flat, global, sequential thread-id space
+  directly (see below for the scale this implies).
 
 ## 2. Corpus size: a real estimate, not a guess
 
@@ -138,42 +141,98 @@ from a small sample, not a precise one.
 ## 4. Test status
 
 ```
-$ python3 tests/test_core.py      # 14 assertions, all pass
-$ python3 tests/test_pipeline.py  # 8 assertions, all pass
+$ python3 -m pytest tests/   # 5 tests, all pass
 ```
 
-(`tieba-items` has its own `tests/test_items.py`, 5 assertions, all pass.)
-All three suites pass on a fresh clone of the pushed repositories.
+Fully offline: a from-scratch Lua 5.1 mock environment runs the real
+`tieba.lua` (shared with this warrior family's other `wget-at` projects),
+exercising its request-building, response-handling, and pagination logic
+with synthetic protobuf-shaped bytes; `pipeline.py`'s own seesaw task
+classes (`PrepareDirectories`, `CheckIntegrity`, `WgetArgs`, ...) are
+exercised directly against a faked `wget-at` binary.
 
-**The actual, unmodified ArchiveTeam Warrior appliance (`run-warrior3`) was
-run against this project, live, end to end** -- the same standard this
-warrior's bowlroll.net/tstorage.info siblings' SUBMISSION.md documents,
-reusing the exact same mock-Warrior-HQ/mock-tracker/real-rsync-daemon
-harness. Only those AT-infrastructure endpoints were mocked; the live
-`tiebac.baidu.com` API was left completely untouched. Result: registered,
-installed, archived a real thread (including its sub-replies and images),
-uploaded a valid WARC via the real rsync daemon under the correct naming
-convention, got a tracker `done` confirmation. The WARC passes
-`warcio check`.
+An earlier version of this document described an additional, full
+`run-warrior3`-appliance validation pass against a prior,
+custom-Python-core implementation of this project (`tiebacore.py`,
+vendored `tbproto/` protobuf schemas). That implementation no longer
+exists -- it was superseded by the current `wget-at` + Lua rewrite this
+document now describes, matching the architecture migration this
+warrior's other sibling projects also went through. That specific
+full-appliance pass has not been repeated against the current code.
 
-**Two real bugs found and fixed after this round of validation:**
+## 5. Completeness audit (2026-12-07): the current wget-at + Lua rewrite re-verified live
+
+The rewrite's most consequential, highest-risk change versus the earlier
+Python-core implementation is replacing a protobuf-library-based parser
+with a **from-scratch, hand-written protobuf wire-format decoder in
+Lua** (varint decoding, length-delimited field extraction, nested message
+parsing) -- a meaningfully more bug-prone thing to get right than the
+string/JSON pattern-matching this warrior family's other Lua scripts do.
+This was not assumed correct from the rewrite; it was driven, live,
+against the real `tiebac.baidu.com` API, by directly invoking
+`tieba.lua`'s own real functions (`pack_posts_request`,
+`wget.callbacks.get_urls`, `wget.callbacks.write_to_warc` -- not a
+reimplementation in another language that could coincidentally "fix" a
+bug the Lua version has) from a small Lua test harness:
+
+* A real page-1 request for a known thread (tid `1970787152`) returned a
+  genuine 24,333-byte protobuf response, correctly parsed by
+  `write_to_warc` (accepted) and `get_urls` (correctly extracted 6 real
+  distinct avatar URLs, 2 real image URLs -- including one from a
+  third-party CDN host, `m1.img.libdd.com`, confirming image-fragment
+  extraction isn't accidentally scoped to Baidu's own domains only -- and
+  4 real `floor` sub-reply requests for posts reporting `sub_post_number
+  > 0`).
+* The `floor` (楼中楼 sub-reply) API was exercised for real and returned a
+  genuine 6,800-byte response, correctly accepted.
+* A forced, direct `pn=2` request against a post whose replies fit
+  entirely on page 1 returned a clean, correctly-handled empty response
+  (not a spurious error) -- confirmed by inspecting the raw 2-byte
+  response directly (`12 00`: an empty but present "data" field, no error
+  field at all).
+
+**A real, previously undocumented finding from this same testing**: the
+item's initial seed GET is not just a way to hand the tid to `tieba.lua`
+via its own URL -- its response sets a `BAIDUID` cookie the real protobuf
+POST request requires. Confirmed by direct A/B testing: the exact same
+request, to the exact same real, existing thread, succeeded when preceded
+by that GET (cookie present) and consistently failed with a "post may
+have been deleted"-shaped error (indistinguishable from genuine deletion
+by error code alone) when sent standalone (no cookie). `tieba.lua` does
+no cookie handling itself; `pipeline.py` does not pass `--no-cookies`
+anywhere, so wget-at's own default in-memory cookie jar (enabled,
+scoped to one item's invocation, matching this project's
+`MULTI_ITEM_SIZE = 1`) is what makes this work -- now documented in both
+`README.md` and inline in both source files so it isn't accidentally
+"cleaned up" later by someone who doesn't know it's load-bearing.
+
+**One thing this audit could not fully confirm either way**: whether
+`floor` pagination genuinely delivers more content on page 2+ for a post
+with enough real sub-replies to need it -- no such post was found in the
+time available for this audit (every tested post's replies fit on page
+1). The empty-response handling above is confirmed correct for the "no
+more pages" case; the "there genuinely is more, and anonymous access can
+reach it" case is reasoned to work via the same code path but not
+independently confirmed. Flagged in README "Known gaps" as worth a
+targeted live check against a heavily-replied post before relying on
+this at scale.
+
+**Two real bugs found and fixed in an earlier round of validation**
+(before the wget-at rewrite, carried forward as context):
 
 * A sibling project (`newsmth-grab`), while adding the identical
   outlinks feature this project already had, found that `urlsplit()` can
   raise `ValueError` ("Invalid IPv6 URL") on some real URL-shaped text
-  instead of just finding no hostname -- a previously undiscovered latent
-  crash risk in `extract_outlinks()`, present here too (just never
-  triggered by this project's own sampled real content). Fixed with a
-  `try/except`, with a regression test.
-* `archive_thread`'s page loop relied only on the server's own
-  `total_page` (or an empty `post_list`) to stop, and `fetch_comments_all`'s
-  sub-reply ("楼中楼") pagination relied only on an empty `subpost_list` --
-  unlike every other paginated loop in this project family, which caps
-  itself at some `max_pages` as a safety net against a response that
-  never actually terminates. Added `max_pages=2000` defaults to both,
-  with a regression test for each.
+  instead of just finding no hostname. The current `tieba.lua` avoids this
+  class of bug entirely by never calling a URL-parsing library on
+  extracted outlink text in the first place (plain Lua pattern matching
+  only).
+* The previous implementation's pagination loops needed an explicit
+  `max_pages` safety cap added (a response that never terminates would
+  otherwise loop forever). The current `tieba.lua` carries this forward:
+  both the posts-page loop and the floor-reply loop cap at `cur_pn < 2000`.
 
-## 5. Still open
+## 6. Still open
 
 * **No real tracker, channel, or project id.** `tieba-items`' output is a
   seed file an ArchiveTeam admin would need to load into a real tracker
@@ -188,6 +247,14 @@ convention, got a tracker `done` confirmation. The WARC passes
 * **Forum-directory browsing requires login** (`BDUSS`) in Tieba's own
   API, unlike everything else this project uses -- out of scope here since
   thread-id sweeping doesn't need it (see README "Known gaps").
+* **Floor (楼中楼) pagination beyond page 1 on a genuinely large post** --
+  see §5's last point. Reasoned to work, not yet directly confirmed with
+  a real multi-page example.
+* **A full `run-warrior3`-appliance pass against the current `wget-at` +
+  Lua code** has not been repeated since the architecture migration (see
+  §4) -- the live-API-level verification in §5 is thorough, but it is not
+  the same as an end-to-end run through the actual tracker/rsync/Warrior
+  harness.
 * Recommended concurrency (2) and the IP-visibility note (README "Before
   you run this") are this project's own precautionary defaults, not
   measured ceilings -- there is no real-world run yet to revise them from.
