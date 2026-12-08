@@ -345,6 +345,45 @@ posting the raw protobuf bytes directly, without this wrapper, is not
 how the real app client does it and was not tested as an alternative);
 it applies regardless of implementation language.
 
+### What the response actually looks like
+
+Confirmed live against both endpoints, for both a successful (18,577-byte,
+real post content) and an error (65-byte "post may have been deleted")
+page response, and separately for a floor response -- all three share the
+exact same transport shape:
+
+```
+HTTP/1.1 200 OK
+Content-Type: application/octet-stream
+Transfer-Encoding: chunked
+X_bd_data_type: msgpack,nginx
+```
+
+* **The body is the raw serialized `PageResIdl`/`FloorResIdl` message,
+  nothing else** -- no multipart wrapper, no JSON, no base64, no
+  length-prefix framing in front of it. The whole chunked-transfer body,
+  concatenated, decodes directly as one protobuf message per §1's schema.
+* **`X_bd_data_type: msgpack,nginx` is misleading -- the body is protobuf,
+  not msgpack**, despite what this response header claims. (The *request*
+  header with a similar name, `x_bd_data_type: protobuf`, is accurate; only
+  the *response* header says the wrong thing.) An implementation that
+  branches on this header to pick a decoder would decode the body
+  incorrectly; decode as protobuf unconditionally.
+* HTTP status is always `200` for both a real success and a real
+  `error.error_code != 0` response alike -- the distinction between them is
+  only inside the decoded body (§5), never in the status code or any
+  header.
+* **Step 0's response is different from the rest**: `Content-Type:
+  application/x-javascript;charset=utf-8`, and the body is a small, plain
+  **JSON** object, not protobuf -- confirmed live:
+  `{"time":1796697491,"error_msg":"未知错误","error_code":110001,"logid":"2291679194","ctime":"0","server_time":8}`
+  ("未知错误" = "unknown error" -- this is Baidu's generic malformed/
+  incomplete-request error envelope, returned because Step 0 is a bare GET
+  with no actual data payload, not because anything is wrong). This JSON
+  shape is specific to Step 0; it is never seen from Step 1 onward. This is
+  exactly why §1b calls this response "irrelevant" -- its only real effect
+  is the `Set-Cookie` header, not anything in this body.
+
 ### The required session cookie
 
 Before any POST, issue a plain `GET
