@@ -253,6 +253,33 @@ Content-Type: application/octet-stream
 ---*endfield---
 ```
 
+**What you actually get back**, confirmed live (real thread `tid =
+11263520189`, rn=30 so it spans 2 pages -- not a hypothetical): a
+`PageResIdl` (§1) decoding to, among its other fields,
+
+```
+error.error_code = 0
+data.page.current_page = 1
+data.page.total_page   = 2
+data.thread.tid         = 11263520189
+data.post_list           = [ 30 Post messages ]
+data.post_list[0].pid       = <some pid>
+data.post_list[0].content   = [ Content{ type=0,
+                                 text="<the post's actual Chinese text>" }, ... ]
+data.user_list            = [ 4 User messages, each just a portrait id ]
+```
+
+In plain terms: up to 30 posts (the real top-level replies on this thread
+page, each with its own text/image/etc. content fragments per §1's
+`Content` schema), this page's position (`current_page`) and the thread's
+total page count (`total_page`) so the caller knows whether to keep going,
+the thread's own id echoed back, and a short flat list of the posters'
+avatar ids (`user_list`) that's correlated to individual posts separately
+(not positionally -- a `Post` doesn't carry an inline author id at all in
+this response; see `tieba.lua` for how author attribution is actually
+resolved). This is a real, successful, non-final page -- `current_page
+(1) < total_page (2)` is exactly the condition that triggers Step 2 below.
+
 **Step 2 -- page `pn+1` of posts (queued by the previous page's response,
 if it had any posts and said there's more):**
 
@@ -270,6 +297,27 @@ Triggered exactly when, on the previous response:
 DataRes.page.total_page) AND DataRes.page.current_page < 2000`. Repeats
 until that condition is false.
 
+**What you actually get back**, confirmed live (same real thread, `pn=2`
+this time): the same `PageResIdl` shape as Step 1, with the position
+advanced and a shorter final page --
+
+```
+error.error_code = 0
+data.page.current_page = 2
+data.page.total_page   = 2
+data.thread.tid         = 11263520189            -- identical to page 1
+data.post_list           = [ 21 Post messages ]  -- 30 (page 1) + 21 (page 2) = 51 top-level posts total
+data.post_list[0].pid       = 154220806062
+data.post_list[0].content   = [ Content{ type=0,
+                                 text="这不给路霸一个小呆呆皮肤说不过去吧" } ]
+```
+
+`current_page (2) == total_page (2)` here, so this is the response that
+makes the Step 2 trigger condition false and ends pagination for this
+thread -- confirmed by literally fetching one page past a real thread's
+end (§4) and seeing this exact condition, not inferred from the schema
+alone.
+
 **Step 3 -- floor (sub-reply) page 1 for one post (queued inline while
 processing *any* posts-page response, once per post that has sub-replies):**
 
@@ -282,6 +330,31 @@ Same headers and multipart wrapping as Step 1/2. Triggered once per
 `Post` in `DataRes.post_list` whose own `sub_post_number > 0` (and only
 when `tid > 0 AND pid > 0`) -- so a single posts-page response can queue
 *several* of these at once, one per reply-bearing post on that page.
+
+**What you actually get back**, confirmed live (real thread `tid =
+8991940240`, post `pid = 150170309057`, which has `sub_post_number = 6`):
+a `FloorResIdl` (§1) decoding to
+
+```
+error.error_code = 0
+data.page.current_page = 1
+data.post.pid            = 150170309057   -- the PARENT post, echoed back
+data.thread.tid            = 8991940240
+data.subpost_list            = [ 6 SubPost messages ]
+data.subpost_list[0].author     = Author{ portrait="tb.1.57c29875...6MceA?t=..." }
+data.subpost_list[0].content     = [ Content{ type=0,
+                                     text="有门可以进去吧？楼梯好像在地下，铁丝网下面。" } ]
+```
+
+In plain terms: the sub-replies ("楼中楼") attached to that one parent
+post, each carrying its own author (the `SubPost.author` field -- not a
+separate lookup against `user_list`, since a `FloorResIdl` has no
+`user_list` at all, unlike `PageResIdl`) and its own `Content` fragments,
+plus the parent post's id and the thread id both echoed back for
+correlation. All 6 sub-replies came back on this single page (hence
+nothing in this response signals "more pages" beyond the general empty-page
+termination rule in §4 -- there is no `total_page` field on a `Floor`
+response's `Page` message at all, unlike `PageResIdl`'s).
 
 **Step 4 -- floor page `pn+1` (queued by the previous floor response, if
 it had any sub-replies):**
