@@ -62,9 +62,13 @@ message Content {
     string title = 1;        // not read (raw bytes preserved regardless)
     string desc = 2;          // not read
     string jump_url = 3;       // the card's real target link -- scanned for outlinks
-    // further fields (app_icon=6, target_type=12, h5_jump_type=13,
-    // h5_jump_number=14, h5_jump_param=15, jump_type=16, button_desc=23)
-    // exist in the real schema but aren't used by this project.
+    string app_icon = 6;       // not read
+    int32 target_type = 12;    // not read
+    int32 h5_jump_type = 13;   // not read
+    string h5_jump_number = 14; // not read
+    string h5_jump_param = 15;  // not read
+    int32 jump_type = 16;      // not read
+    string button_desc = 23;   // not read
   }
   TiebaPlusInfo tiebaplus_info = 40;   // a "Tieba+" card (type 35/36/37)
 
